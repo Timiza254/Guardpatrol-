@@ -36,6 +36,9 @@ textarea{min-height:70px;margin-bottom:8px}
 #toast.s{opacity:1}
 a{color:var(--ac)}
 .hide{display:none}
+#qrsheet{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.qc{background:#fff;color:#000;border:1px solid #ccc;padding:10px;text-align:center;border-radius:10px;font-size:14px}
+@media print{body *{visibility:hidden}#qrsheet,#qrsheet *{visibility:visible}#qrsheet{position:absolute;left:0;top:0;width:100%}.qc{break-inside:avoid}}
 </style></head>
 <body><div class="w">
 
@@ -99,7 +102,27 @@ a{color:var(--ac)}
     <div class="c"><h2>Companies</h2><div id="colist"></div></div>
   </div>
 
-  <!-- COMPANY ADMIN / CLIENT -->
+  <!-- COMPANY ADMIN: sites and checkpoints -->
+  <div id="vca" class="hide">
+    <div id="sitesv">
+      <div class="c"><h2>Add a site</h2>
+        <input id="sn" placeholder="Site name (e.g. Main Office)">
+        <input id="sa" placeholder="Address or area (optional)">
+        <button class="b" onclick="addSite()">Add site</button></div>
+      <div class="c"><h2>Your sites</h2><div id="sitelist"></div></div>
+    </div>
+    <div id="sited" class="hide">
+      <button class="lnk" onclick="closeSite()">← All sites</button>
+      <div class="c"><h2 id="sdt"></h2>
+        <input id="cpn" placeholder="Checkpoint name (e.g. Main Gate)">
+        <button class="b" onclick="addCp()">Add checkpoint</button></div>
+      <div class="c"><h2>Checkpoints</h2><div id="cplist"></div>
+        <button class="b o" style="margin-top:10px" onclick="showQR()">Show QR codes</button></div>
+      <div id="qrwrap" class="hide"><button class="b" onclick="window.print()" style="margin-bottom:10px">🖨️ Print or save as PDF</button><div id="qrsheet"></div></div>
+    </div>
+  </div>
+
+  <!-- CLIENT -->
   <div id="vinfo" class="hide">
     <div class="c"><h2 id="it"></h2><div class="mu">Your account is active. This dashboard is being built and arrives in the next phase.</div></div>
   </div>
@@ -108,6 +131,7 @@ a{color:var(--ac)}
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
 const isRec=location.hash.includes("type=recovery");
 const $=id=>document.getElementById(id);
@@ -156,11 +180,12 @@ async function route(u){
   }
   P=p;
   $("who").textContent=(p.full_name||u.email)+" · "+ROLES[p.role]+(co?" · "+co:"");
-  ["vg","vs","vsuper","vinfo"].forEach(i=>$(i).classList.add("hide"));
-  const v={super_admin:"vsuper",guard:"vg",supervisor:"vs",company_admin:"vinfo",client:"vinfo"}[p.role];
+  ["vg","vs","vsuper","vinfo","vca"].forEach(i=>$(i).classList.add("hide"));
+  const v={super_admin:"vsuper",guard:"vg",supervisor:"vs",company_admin:"vca",client:"vinfo"}[p.role];
   $(v).classList.remove("hide");
   if(v=="vinfo")$("it").textContent=ROLES[p.role]+" dashboard";
   if(v=="vsuper")loadCo();
+  if(v=="vca")loadSites();
   show("app");render();
 }
 
@@ -187,6 +212,54 @@ async function addCo(){
 async function togCo(id,s){
   const {error}=await sb.from("companies").update({status:s=="active"?"suspended":"active"}).eq("id",id);
   if(error)toast(error.message);loadCo();
+}
+
+/* ---------- Company admin: sites and checkpoints ---------- */
+const SITES={};let curSite=null,CPD=[];
+async function loadSites(){
+  const {data,error}=await sb.from("sites").select("id,name,address").order("created_at");
+  if(error)return $("sitelist").innerHTML='<div class="bad">'+esc(error.message)+"</div>";
+  (data||[]).forEach(s=>SITES[s.id]=s.name);
+  $("sitelist").innerHTML=(data||[]).map(s=>`<div class="row"><span>${esc(s.name)}<div class="mu">${esc(s.address||"")}</div></span><button class="chip" onclick="openSite('${s.id}')">Open</button></div>`).join("")||'<div class="mu">No sites yet</div>';
+}
+async function addSite(){
+  const n=$("sn").value.trim();if(!n)return toast("Enter a site name");
+  const {error}=await sb.from("sites").insert({company_id:P.company_id,name:n,address:$("sa").value.trim()||null});
+  if(error)return toast(error.message);
+  $("sn").value="";$("sa").value="";toast("Site added");loadSites();
+}
+function openSite(id){curSite=id;$("sdt").textContent=SITES[id];$("sitesv").classList.add("hide");$("sited").classList.remove("hide");loadCps()}
+function closeSite(){$("sited").classList.add("hide");$("sitesv").classList.remove("hide")}
+async function loadCps(){
+  $("qrwrap").classList.add("hide");
+  const {data,error}=await sb.from("checkpoints").select("id,name,qr_code").eq("site_id",curSite).order("name");
+  if(error)return toast(error.message);
+  CPD=data||[];
+  $("cplist").innerHTML=CPD.map(c=>`<div class="row"><span>${esc(c.name)}</span><button class="chip" onclick="delCp('${c.id}')">Remove</button></div>`).join("")||'<div class="mu">No checkpoints yet</div>';
+}
+async function addCp(){
+  const n=$("cpn").value.trim();if(!n)return toast("Enter a checkpoint name");
+  const {error}=await sb.from("checkpoints").insert({site_id:curSite,name:n});
+  if(error)return toast(error.message);
+  $("cpn").value="";toast("Checkpoint added");loadCps();
+}
+async function delCp(id){
+  if(!confirm("Remove this checkpoint? Its printed QR code will stop working."))return;
+  const {error}=await sb.from("checkpoints").delete().eq("id",id);
+  if(error)toast(error.message);loadCps();
+}
+function showQR(){
+  if(!CPD.length)return toast("Add a checkpoint first");
+  if(!window.QRCode)return toast("QR maker not loaded. Refresh and try again.");
+  $("qrwrap").classList.remove("hide");const el=$("qrsheet");el.innerHTML="";
+  CPD.forEach(c=>{
+    const d=document.createElement("div");d.className="qc";
+    d.innerHTML="<b>"+esc(c.name)+'</b><div style="color:#555;margin-bottom:6px">'+esc(SITES[curSite])+"</div>";
+    const q=document.createElement("div");q.style.cssText="display:inline-block;background:#fff;padding:6px";
+    d.appendChild(q);el.appendChild(d);
+    new QRCode(q,{text:"CP:"+c.qr_code,width:150,height:150});
+  });
+  $("qrwrap").scrollIntoView({behavior:"smooth"});
 }
 
 /* ---------- Existing demo: guard and supervisor features ---------- */
